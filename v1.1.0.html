@@ -616,6 +616,15 @@
             .howto .icon-btn { width: 32px; height: 32px; }
             @media (max-width: 640px) { .howto ol { grid-template-columns: 1fr; gap: 6px; } .howto { padding: 10px 12px; margin-top: 10px; } }
 
+            /* Short list: quiet expand control at the bottom of a trimmed section */
+            .lite-more { padding: 0 16px 12px; }
+            .lite-more[hidden], .lite-hint[hidden] { display: none; }
+            .lite-btn { background: none; border: 0; padding: 6px 2px; min-height: 32px; font: inherit; font-size: 14px; font-weight: 600; color: var(--muted); cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+            .lite-btn:hover { color: var(--text); }
+            .ht-time { font-weight: 500; color: var(--muted); }
+            .ht-time[hidden] { display: none; }
+            @media (max-width: 640px) { .lite-more { padding: 0 10px 10px; } }
+
             /* Done for now? Share card at the end of the list, and Guided's last card */
             .sharecard { max-width: 640px; margin: 0 0 16px; padding: 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); box-shadow: var(--shadow); display: grid; gap: 10px; }
             .sharecard[hidden] { display: none; }
@@ -704,7 +713,7 @@
 
         <main class="wrap">
             <section id="HowTo" class="howto" aria-labelledby="HowToTitle" hidden>
-                <h2 id="HowToTitle">How this works</h2>
+                <h2 id="HowToTitle">How this works<span class="ht-time" id="HowToTime"> &middot; About 5 minutes</span></h2>
                 <button type="button" class="icon-btn" id="HowToClose" aria-label="Hide how this works"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
                 <ol>
                     <li><span><strong>Tap the empty outline</strong> <span class="chip-demo" aria-hidden="true"></span> next to anything you have a feeling about. Skip the rest.</span></li>
@@ -1909,12 +1918,16 @@
                     var details = el('details', { class: 'section' + (g.merged ? ' merged' : '') });
                     var owner = g.merged ? -1 : sectionPerson(cat.name);
                     if (owner >= 0) details.setAttribute('data-person', String(owner));
-                    if (!state.collapsed.has(g.base)) details.open = true;
+                    var lb = liteBase(cat.name);
+                    if (!state.collapsed.has(g.base) && !(lb && !liteShown(lb))) details.open = true;
                     var count = el('span', { class: 'sec-count sr-only' }); // read out, not shown
                     var bar = el('div', { class: 'bar sec-bar', 'aria-hidden': 'true' }, [el('i')]);
-                    details.appendChild(el('summary', null, [sectionTitle(g), count, chevron(), bar]));
+                    var title = sectionTitle(g);
+                    details.appendChild(el('summary', null, [title, count, chevron(), bar]));
                     details.addEventListener('toggle', function () {
                         if (details.open) state.collapsed.delete(g.base); else state.collapsed.add(g.base);
+                        if (details.open && lb && liteActive() && !liteShown(lb)) liteExpand(lb); // opening a collapsed header shows its items
+                        else if (lb) paintLite();
                     });
                     var multi = g.merged || cat.fields.length > 1;
                     if (cat.scale === 'safety' && !keyShown) { keyShown = true; details.appendChild(el('div', { class: 'items sec-scale-wrap' }, [scaleKey()])); }
@@ -1996,8 +2009,17 @@
                         ul.appendChild(li);
                     });
                     details.appendChild(ul);
+                    var se = { details: details, count: count, bar: bar.firstChild, cat: cat, cis: g.cis, lb: lb };
+                    if (lb) {
+                        se.btn = el('button', { type: 'button', class: 'lite-btn', 'aria-expanded': 'false' });
+                        se.more = el('div', { class: 'lite-more' }, [se.btn]);
+                        se.hint = el('span', { class: 'who lite-hint', hidden: 'hidden' });
+                        title.appendChild(se.hint);
+                        se.btn.addEventListener('click', function () { if (liteOpen.has(lb)) liteCollapse(lb, se); else liteExpand(lb); });
+                        details.appendChild(se.more);
+                    }
                     root.appendChild(details);
-                    sectionEls.push({ details: details, count: count, bar: bar.firstChild, cat: cat, cis: g.cis });
+                    sectionEls.push(se);
                 });
                 state.slots.forEach(function (s) { paintGroup(s.key); });
                 updateProgress();
@@ -2039,10 +2061,72 @@
                 return p[1] === LADDER ? keyOf(p[0], LADDER_ORAL, p[2]) : null;
             }
             function slotHidden(s) {
-                if (s.item !== LADDER_ORAL) return false;
-                var lk = keyOf(s.cat, LADDER, s.field), ls = state.slots.filter(function (x) { return x.key === lk; })[0];
-                if (!ls) return false;
-                return (state.answers.get(lk) || 0) !== ls.levels.map(function (l) { return l.name; }).indexOf('Soft swap');
+                if (s.item === LADDER_ORAL) {
+                    var lk = keyOf(s.cat, LADDER, s.field), ls = state.slots.filter(function (x) { return x.key === lk; })[0];
+                    if (ls && (state.answers.get(lk) || 0) !== ls.levels.map(function (l) { return l.name; }).indexOf('Soft swap')) return true;
+                }
+                return liteHidden(s);
+            }
+
+            /* Short list. Display only: it hides rows, never changes the list, the slots or the link.
+               It applies to the built-in list only. Anything answered always stays visible, and
+               what was opened stays open for this visit (in memory, nothing is stored). */
+            var LITE_SHORT = {
+                'Activities': ['Kissing', 'Massage or making out', 'Handjob', 'Fingering', 'Oral', 'Penetrative sex', 'Anal sex'],
+                'Group play': [], 'Kinks': []
+            };
+            var liteAll = false, liteOpen = new Set(), liteSeen = new Set(), liteCache = null;
+            function liteInfo() {
+                if (liteCache && liteCache.list === state.list && liteCache.hh === state.household) return liteCache;
+                var f = { list: state.list, hh: state.household, on: listKind() === 'default', base: {}, members: {}, items: {} };
+                if (f.on) state.list.forEach(function (c) {
+                    var m = /^(.*) \(([^()]*)\)$/.exec(c.name), b = m && personIndex(m[2]) >= 0 ? m[1] : c.name;
+                    if (!LITE_SHORT[b]) return;
+                    f.base[c.name] = b; f.cat = f.cat || {}; f.cat[b] = f.cat[b] || c.name;
+                    if (!f.items[b]) f.items[b] = c.items.filter(function (it) { return LITE_SHORT[b].indexOf(it) < 0; });
+                    c.items.forEach(function (it) {
+                        var g = b + '\u241F' + it;
+                        (f.members[g] = f.members[g] || []).push.apply(f.members[g], c.fields.map(function (fl) { return keyOf(c.name, it, fl); }));
+                    });
+                });
+                return (liteCache = f);
+            }
+            function liteActive() { return !liteAll && liteInfo().on; }
+            function liteBase(catName) { return liteActive() ? liteInfo().base[catName] || '' : ''; }
+            function liteHidden(s) {
+                if (liteAll) return false;
+                var f = liteInfo(), b = f.on && f.base[s.cat];
+                if (!b || liteOpen.has(b) || LITE_SHORT[b].indexOf(s.item) >= 0) return false;
+                var g = b + '\u241F' + s.item;
+                if (liteSeen.has(g)) return false;
+                var mem = f.members[g] || [];
+                for (var i = 0; i < mem.length; i++) if (state.answers.get(mem[i])) { liteSeen.add(g); return false; }
+                return true;
+            }
+            function liteMore(b) { // items of this section still tucked away
+                return liteInfo().items[b].filter(function (it) { return liteHidden({ cat: liteInfo().cat[b], item: it }); }).length;
+            }
+            function liteShown(b) { return LITE_SHORT[b].length + liteInfo().items[b].length - liteMore(b); }
+            function paintLite() {
+                $$('#InputList li.item').forEach(function (li) {
+                    var g = li.querySelector('.choices'), i = g ? slotIdx.get(g.getAttribute('data-key')) : -1;
+                    if (i >= 0) li.hidden = !!slotHidden(state.slots[i]);
+                });
+                sectionEls.forEach(function (se) {
+                    if (!se.lb) return;
+                    var act = liteActive(), n = act ? liteMore(se.lb) : 0, open = liteOpen.has(se.lb);
+                    var empty = act && !liteShown(se.lb);
+                    se.more.hidden = !act || (!n && !open);
+                    se.btn.textContent = open ? 'Show fewer' : '+ ' + n + ' more';
+                    se.btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+                    se.hint.hidden = !(empty && !se.details.open);
+                    se.hint.textContent = se.hint.hidden ? '' : ' \u00B7 ' + n + ' more';
+                });
+            }
+            function liteExpand(b) { liteOpen.add(b); paintLite(); updateProgress(); }
+            function liteCollapse(b, se) {
+                liteOpen.delete(b); paintLite(); updateProgress();
+                if (!liteShown(b)) se.details.open = false;
             }
             function activeTotal() { return state.slots.filter(function (s) { return !slotHidden(s); }).length; }
             function countAnswered() {
@@ -2060,7 +2144,7 @@
                     se.cis.forEach(function (ci) { n += state.slots.filter(function (s) { return s.ci === ci && !slotHidden(s); }).length; k += perCat[ci]; });
                     se.count.textContent = k + ' of ' + n + ' answered';
                     se.bar.style.width = (n ? k / n * 100 : 0) + '%';
-                    se.details.classList.toggle('done', k === n);
+                    se.details.classList.toggle('done', n > 0 && k === n);
                 });
                 $('#OverallText').textContent = done + ' of ' + total + ' answered';
                 var ob = $('#OverallBar');
@@ -2477,6 +2561,7 @@
                 var r = parseList($('#ListText').value);
                 if (r.error) { $('#ListError').textContent = r.error; return; }
                 setList(r.list);
+                liteAll = true; // they opened the editor: show everything
                 renderList();
                 syncUrl();
                 editDlg.close();
@@ -2720,8 +2805,11 @@
                 measure.font = '600 13px ' + IMG.font;
                 var consentLines = wrapLines(measure, CONSENT_TEXT, W - pad * 2);
                 var footH = 30 + consentLines.length * 18 + (discreet ? 18 : 0);
-                var cats = state.list.map(function (c) {
-                    return { cat: c, h: discreet ? cardPad * 2 + titleH + rowH : isDirCat(c) ? cardPad * 2 + titleH + c.items.length * 2 * rowH : cardPad * 2 + titleH + (c.fields.length > 1 ? subH : 0) + c.items.length * rowH };
+                // Short list: rows and sections that are tucked away (and unanswered) are left out of the image
+                var visOf = function (c) { return c.items.filter(function (it) { return !slotHidden({ cat: c.name, item: it, field: c.fields[0] }); }); };
+                var cats = state.list.filter(function (c) { return visOf(c).length; }).map(function (c) {
+                    var vn = visOf(c).length;
+                    return { cat: c, vis: visOf(c), h: discreet ? cardPad * 2 + titleH + rowH : isDirCat(c) ? cardPad * 2 + titleH + vn * 2 * rowH : cardPad * 2 + titleH + (c.fields.length > 1 ? subH : 0) + vn * rowH };
                 });
                 var total = cats.reduce(function (a, c) { return a + c.h + cardGap; }, 0);
                 var avg = total / numCols, cols = [], ci = 0;
@@ -2801,7 +2889,7 @@
                         }
                         if (isDirCat(cat)) { // the same plain words as the page: one row per direction
                             cy += 14;
-                            cat.items.forEach(function (item) {
+                            entry.vis.forEach(function (item) {
                                 cat.fields.forEach(function (field) {
                                     var mid = cy + rowH / 2;
                                     drawDot(ctx, x + cardPad + dotR, mid, dotR, state.answers.get(keyOf(cat.name, item, field)) || 0, levels);
@@ -2820,7 +2908,7 @@
                             ctx.fillText(fitText(ctx, cat.fields.join(' \u00B7 '), colW - cardPad * 2), x + cardPad, cy);
                         }
                         cy += 14;
-                        cat.items.forEach(function (item) {
+                        entry.vis.forEach(function (item) {
                             var mid = cy + rowH / 2;
                             if (cat.opts && cat.opts[item]) {
                                 if (slotHidden({ cat: cat.name, item: item, field: cat.fields[0] })) return;
@@ -3482,7 +3570,7 @@
              * memory: the first answer (or the close button) hides it.
              * ------------------------------------------------------------- */
             var howtoClosed = false;
-            function paintHowTo() { $('#HowTo').hidden = howtoClosed || state.answers.size > 0; }
+            function paintHowTo() { $('#HowTo').hidden = howtoClosed || state.answers.size > 0; $('#HowToTime').hidden = !liteActive(); }
             $('#HowToClose').addEventListener('click', function () {
                 howtoClosed = true; paintHowTo();
                 var f = $('#InputList .chip'); if (f) f.focus({ preventScroll: true });
@@ -3513,14 +3601,27 @@
                     var f = state.slots.findIndex(function (s) { return !state.answers.get(s.key) && !slotHidden(s); });
                     gIndex = f < 0 ? 0 : f; renderGuided(); gFlyIn(1); return;
                 }
+                if (a === 'deeper') { goDeeper(); return; }
                 if (gDlg.open) gDlg.close();
                 if (a === 'copy') $('#CopyBtn').click(); else if (a === 'image') $('#DownloadBtn').click(); else if (a === 'compare') $('#CompareBtn').click();
             }
+            // Show everything for this visit, then walk the newly shown questions in Guided
+            function goDeeper() {
+                var fresh = new Set(state.slots.filter(liteHidden).map(function (s) { return s.key; }));
+                liteAll = true;
+                sectionEls.forEach(function (se) { if (se.lb && !se.details.open && !state.collapsed.has(se.cat.name.replace(/ \([^()]*\)$/, ''))) se.details.open = true; });
+                paintLite(); updateProgress();
+                var f = state.slots.findIndex(function (s) { return fresh.has(s.key) && !state.answers.get(s.key) && !slotHidden(s); });
+                if (f < 0) { if (gDlg.open) gDlg.close(); return; }
+                gIndex = f; gMoves = 0; renderGuided();
+                if (gDlg.open) gFlyIn(1); else gDlg.showModal();
+            }
+            function deeperBtn() { return liteActive() ? [el('button', { type: 'button', class: 'sc-link', 'data-act': 'deeper', text: 'Go deeper' })] : []; }
             var shareCard = $('#ShareCard');
             shareCard.addEventListener('click', onShareAct);
             var shareSig = '';
             function paintShareCard() {
-                var c = shareText(), sig = c.n + '|' + c.t + '|' + c.priv;
+                var c = shareText(), sig = c.n + '|' + c.t + '|' + c.priv + '|' + liteActive();
                 shareCard.hidden = !c.n;
                 if (!c.n || sig === shareSig) return; // keep the buttons (and focus) when nothing changed
                 shareSig = sig;
@@ -3528,7 +3629,7 @@
                 shareCard.appendChild(el('h2', { id: 'ShareCardTitle', text: 'Done for now? Send it to your partner' }));
                 shareCard.appendChild(el('p', { text: c.body }));
                 if (c.priv) shareCard.appendChild(el('p', { class: 'sc-priv', text: c.priv }));
-                shareCard.appendChild(shareActions());
+                shareCard.appendChild(shareActions(deeperBtn()));
             }
             var gFin = el('div', { class: 'g-finish', id: 'GFinish' });
             gFin.addEventListener('click', onShareAct);
@@ -3539,7 +3640,7 @@
                 gFin.appendChild(el('h2', { class: 'g-item', text: 'That\u2019s every card' }));
                 gFin.appendChild(el('p', { text: c.body }));
                 if (c.priv) gFin.appendChild(el('p', { class: 'sc-priv', text: c.priv }));
-                gFin.appendChild(shareActions(c.n < c.t ? [el('button', { type: 'button', class: 'sc-link', 'data-act': 'review', text: 'Go through the ' + (c.t - c.n) + ' skipped' })] : []));
+                gFin.appendChild(shareActions((c.n < c.t ? [el('button', { type: 'button', class: 'sc-link', 'data-act': 'review', text: 'Go through the ' + (c.t - c.n) + ' skipped' })] : []).concat(deeperBtn())));
                 gCard.classList.add('finish');
                 $('#GMeta').textContent = 'Finished';
                 $('#GNext').hidden = true;
@@ -3549,7 +3650,7 @@
             }
             $('#PrivateToggle').addEventListener('change', paintShareCard);
             var _updateProgress = updateProgress;
-            updateProgress = function () { _updateProgress(); paintHowTo(); paintShareCard(); };
+            updateProgress = function () { paintLite(); _updateProgress(); paintHowTo(); paintShareCard(); };
 
             // First visit: "Start guided" next to Start in "Who's filling this in?"
             $('#SetupGuided').addEventListener('click', function () {
