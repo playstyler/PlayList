@@ -619,8 +619,8 @@
             /* Short list: quiet expand control at the bottom of a trimmed section */
             .lite-more { padding: 0 16px 12px; }
             .lite-more[hidden], .lite-hint[hidden] { display: none; }
-            .lite-btn { background: none; border: 0; padding: 6px 2px; min-height: 32px; font: inherit; font-size: 14px; font-weight: 600; color: var(--muted); cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
-            .lite-btn:hover { color: var(--text); }
+            .lite-btn { background: none; border: 0; padding: 6px 2px; min-height: 32px; font: inherit; font-size: 14px; font-weight: 600; color: var(--muted); cursor: pointer; text-decoration: none; text-underline-offset: 3px; }
+            .lite-btn:hover, .lite-btn:focus-visible { color: var(--text); text-decoration: underline; }
             .ht-time { font-weight: 500; color: var(--muted); }
             .ht-time[hidden] { display: none; }
             @media (max-width: 640px) { .lite-more { padding: 0 10px 10px; } }
